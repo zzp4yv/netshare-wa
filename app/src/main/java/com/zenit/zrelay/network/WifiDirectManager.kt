@@ -12,7 +12,7 @@ import android.os.Build
 import android.os.Looper
 import android.util.Log
 
-data class GroupInfo(val ssid: String, val passphrase: String, val hostIp: String, val clients: List<String>)
+data class GroupInfo(val ssid: String, val passphrase: String, val hostIp: String, val peers: List<P2pPeer>)
 
 class WifiDirectManager(
     private val context: Context,
@@ -67,7 +67,10 @@ class WifiDirectManager(
                         ssid = group.networkName ?: "",
                         passphrase = group.passphrase ?: "",
                         hostIp = ip,
-                        clients = group.clientList.map { it.deviceName ?: it.deviceAddress },
+                        // deviceName/deviceAddress vem vazios (nao nulos) no
+                        // Android moderno - quem resolve a identidade e o
+                        // ClientTracker, combinando ARP/DHCP/IPs dos proxies.
+                        peers = group.clientList.map { P2pPeer(it.deviceName, it.deviceAddress) },
                     )
                 )
             }

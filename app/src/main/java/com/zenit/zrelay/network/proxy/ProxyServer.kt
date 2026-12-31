@@ -2,6 +2,7 @@ package com.zenit.zrelay.network.proxy
 
 import android.util.Log
 import com.zenit.zrelay.core.ConnectionLog
+import com.zenit.zrelay.network.ClientTracker
 import com.zenit.zrelay.network.UpstreamNetwork
 import kotlinx.coroutines.*
 import java.io.*
@@ -60,10 +61,12 @@ class ProxyServer(
                 if (!gate.tryAcquire()) { client.closeQuietly(); continue }
                 clients += client
                 stats.connectionOpened()
+                ClientTracker.connectionOpened(client.inetAddress?.hostAddress)
                 launch {
                     try { handle(client) }
                     catch (e: Exception) { Log.d(TAG, "conexao encerrada: ${e.message}") }
                     finally {
+                        ClientTracker.connectionClosed(client.inetAddress?.hostAddress)
                         clients -= client
                         client.closeQuietly()
                         stats.connectionClosed()

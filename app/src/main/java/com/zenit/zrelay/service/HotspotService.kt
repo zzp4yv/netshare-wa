@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import com.zenit.zrelay.core.ConnectionLog
 import com.zenit.zrelay.core.HotspotStateHolder
 import com.zenit.zrelay.core.Prefs
+import com.zenit.zrelay.network.ClientTracker
 import com.zenit.zrelay.network.UpstreamNetwork
 import com.zenit.zrelay.network.WifiDirectManager
 import com.zenit.zrelay.network.proxy.ProxyServer
@@ -77,14 +78,28 @@ class HotspotService : Service() {
                 }
             }
         }
+        // Lista de clientes 1x/s junto das stats, so publica se mudou
+        // (snapshot le ARP/DHCP e os IPs vistos nos proxies).
+        scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(1_000)
+                val hostIp = HotspotStateHolder.state.value.hostIp
+                val clients = ClientTracker.snapshot(hostIp)
+                HotspotStateHolder.update {
+                    if (it.clients == clients) it else it.copy(clients = clients)
+                }
+            }
+        }
 
         wifiDirect = WifiDirectManager(
             context = this,
             onGroup = { group ->
                 if (group != null) {
+                    ClientTracker.setPeers(group.peers)
                     HotspotStateHolder.update {
                         it.copy(running = true, ssid = group.ssid, passphrase = group.passphrase,
-                                hostIp = group.hostIp, clients = group.clients,
+                                hostIp = group.hostIp,
+                                clients = ClientTracker.snapshot(group.hostIp),
                                 proxyPort = prefs.proxyPort, status = "Hotspot ativo", error = null)
                     }
                     updateNotification("${group.ssid} - proxy ${group.hostIp}:${prefs.proxyPort}")
@@ -104,6 +119,7 @@ class HotspotService : Service() {
         proxy?.stop(); proxy = null
         upstream?.stop(); upstream = null
         releaseLocks()
+        ClientTracker.clear()
         scope.coroutineContext.cancelChildren()
         HotspotStateHolder.update { it.copy(running = false, clients = emptyList(), status = "Parado", waStatus = "") }
         stopForeground(STOP_FOREGROUND_REMOVE)

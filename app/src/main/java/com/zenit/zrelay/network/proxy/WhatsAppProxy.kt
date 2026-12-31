@@ -2,6 +2,7 @@ package com.zenit.zrelay.network.proxy
 
 import android.util.Log
 import com.zenit.zrelay.core.ConnectionLog
+import com.zenit.zrelay.network.ClientTracker
 import kotlinx.coroutines.*
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -133,6 +134,7 @@ class WhatsAppProxy(
     ) {
         val target = "$destHost:$destPort"
         server.stats.connectionOpened()
+        ClientTracker.connectionOpened(client.inetAddress?.hostAddress)
         try {
             client.tcpNoDelay = true
             client.keepAlive = true
@@ -159,6 +161,7 @@ class WhatsAppProxy(
         } catch (e: Exception) {
             ConnectionLog.add(protocol, target, "erro: ${e.message}", ok = false)
         } finally {
+            ClientTracker.connectionClosed(client.inetAddress?.hostAddress)
             client.closeQuietly()
             server.stats.connectionClosed()
         }

@@ -170,7 +170,8 @@ fun MainScreen() {
                     }
                     InfoLine("Conexoes ativas", state.activeConnections.toString())
                     InfoLine("Trafego", "subiu ${formatBytes(state.bytesUp)} - desceu ${formatBytes(state.bytesDown)}")
-                    InfoLine("Clientes", if (state.clients.isEmpty()) "nenhum" else state.clients.joinToString())
+                    InfoLine("Clientes", if (state.clients.isEmpty()) "nenhum cliente detectado ainda"
+                        else state.clients.joinToString("\n"))
                 }
             }
         }
