@@ -102,8 +102,9 @@ class HotspotService : Service() {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NetShareWA::proxy")
             .apply { setReferenceCounted(false); acquire() }
         val wm = applicationContext.getSystemService(WifiManager::class.java)
+        @Suppress("DEPRECATION")
         val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                   else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                   else WifiManager.WIFI_MODE_FULL_HIGH_PERF
         wifiLock = wm.createWifiLock(mode, "NetShareWA::wifi")
             .apply { setReferenceCounted(false); acquire() }
     }

@@ -32,7 +32,7 @@ class HttpProxy(private val server: ProxyServer) {
         val port = if (uri.port == -1) 80 else uri.port
         val remote = try { server.connectUpstream(host, port) }
                      catch (e: IOException) { return reply(client, 502, "Bad Gateway") }
-        val path = (uri.rawPath.ifEmpty { "/" }) + (uri.rawQuery?.let { "?$it" } ?: "")
+        val path = ((uri.rawPath ?: "").ifEmpty { "/" }) + (uri.rawQuery?.let { "?$it" } ?: "")
         val rewritten = buildString {
             append("$method $path HTTP/1.1\r\n")
             lines.drop(1).forEach { line ->
