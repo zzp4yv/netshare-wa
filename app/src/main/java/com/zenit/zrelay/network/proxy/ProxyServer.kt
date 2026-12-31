@@ -6,8 +6,8 @@ import com.zenit.zrelay.network.UpstreamNetwork
 import kotlinx.coroutines.*
 import java.io.*
 import java.net.*
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Semaphore
+import java.util.concurrent.*
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
@@ -22,8 +22,19 @@ class ProxyServer(
     private val upstream: UpstreamNetwork,
     val stats: TrafficStats = TrafficStats(),
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val gate = Semaphore(256)
+    /**
+     * Pool dedicado do relay. Dispatchers.IO tem teto de 64 threads e cada
+     * conexao bloqueia 2 (sobe/desce): com 125 conexoes ativas, metade dos
+     * sentidos ficava sem thread, pendurada ate o cliente desistir (~35 s
+     * com 0B descendo no log). Aqui o teto acompanha o gate de conexoes.
+     */
+    val ioDispatcher: CoroutineDispatcher = Executors.newCachedThreadPool(object : ThreadFactory {
+        private val n = AtomicInteger(0)
+        override fun newThread(r: Runnable) = Thread(r, "zrelay-io-${n.incrementAndGet()}")
+            .apply { isDaemon = true }
+    }).asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val gate = Semaphore(MAX_CONNECTIONS)
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
     @Volatile private var server: ServerSocket? = null
     @Volatile private var localAddrsCache: Pair<Long, Set<String>> = 0L to emptySet()
@@ -61,20 +72,21 @@ class ProxyServer(
                 }
             }
         }
-        scope.launch { while (isActive) { delay(500); stats.publish() } }
+        scope.launch { while (isActive) { delay(1_000); stats.publish() } }
     }
 
     fun stop() {
         server?.closeQuietly()
         clients.forEach { it.closeQuietly() }
         scope.cancel()
+        (ioDispatcher as? ExecutorCoroutineDispatcher)?.close()
     }
 
     private suspend fun handle(client: Socket) {
         client.tcpNoDelay = true
         client.keepAlive = true
         client.soTimeout = HANDSHAKE_TIMEOUT_MS
-        val input = BufferedInputStream(client.getInputStream(), BUFFER)
+        val input = BufferedInputStream(client.getInputStream(), 8 * 1024)
         input.mark(1)
         val first = input.read()
         if (first == -1) return
@@ -89,28 +101,73 @@ class ProxyServer(
         }
     }
 
-    fun connectUpstream(host: String, port: Int): Socket {
+    // Cache DNS curto: navegador pede dezenas de hosts repetidos (beacons,
+    // CDNs) e cada resolucao pela rede do navio pode custar centenas de ms.
+    private val dnsCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+
+    private fun resolveCached(host: String): List<InetAddress> {
+        val isIp = host.contains(':') || (host.contains('.') && host.all { it.isDigit() || it == '.' })
+        if (isIp) return listOf(InetAddress.getByName(host))
+        val now = System.currentTimeMillis()
+        dnsCache[host]?.let { (at, addrs) -> if (now - at < DNS_TTL_MS) return addrs }
         // IPv4 primeiro: redes de navio/hotel costumam quebrar IPv6 no meio.
-        val addresses = InetAddress.getAllByName(host)
-            .sortedBy { if (it is Inet4Address) 0 else 1 }
-        var lastError: IOException? = null
-        for (addr in addresses) {
-            val socket = Socket()
-            try {
-                socket.tcpNoDelay = true
-                socket.keepAlive = true
-                socket.receiveBufferSize = 256 * 1024
-                socket.sendBufferSize = 256 * 1024
-                upstream.bind(socket)
-                socket.connect(InetSocketAddress(addr, port), CONNECT_TIMEOUT_MS)
-                socket.soTimeout = 0
-                return socket
-            } catch (e: IOException) {
-                lastError = e
-                socket.closeQuietly()
+        val addrs = upstream.resolve(host).sortedBy { if (it is Inet4Address) 0 else 1 }
+        if (addrs.isNotEmpty()) dnsCache[host] = now to addrs
+        if (dnsCache.size > 512) dnsCache.clear()
+        return addrs
+    }
+
+    /**
+     * Happy eyeballs: tenta os enderecos em paralelo com largada escalonada
+     * (300 ms) e fica com o primeiro que conectar, fechando os perdedores.
+     * Antes era serial com 15 s por endereco - um IPv6 morto ou um IP
+     * filtrado segurava o CONNECT inteiro por dezenas de segundos.
+     */
+    fun connectUpstream(host: String, port: Int): Socket {
+        val addresses = resolveCached(host).take(4)
+        if (addresses.isEmpty()) throw UnknownHostException(host)
+        if (addresses.size == 1) return connectOne(addresses[0], port, CONNECT_TIMEOUT_MS)
+        val winner = CompletableFuture<Socket>()
+        val errors = ConcurrentLinkedQueue<IOException>()
+        val attempts = addresses.mapIndexed { i, addr ->
+            CompletableFuture.supplyAsync({
+                if (i > 0) Thread.sleep(300L * i)
+                if (winner.isDone) throw IOException("cancelado")
+                connectOne(addr, port, CONNECT_TIMEOUT_MS)
+            }, ioDispatcher.asExecutor()).whenComplete { socket, err ->
+                if (socket != null) {
+                    if (!winner.complete(socket)) socket.closeQuietly()
+                } else if (err != null) {
+                    errors += (err.cause as? IOException) ?: IOException(err.message)
+                    if (errors.size == addresses.size) {
+                        winner.completeExceptionally(errors.peek() ?: IOException("falha ao conectar em $host"))
+                    }
+                }
             }
         }
-        throw lastError ?: IOException("sem endereco para $host")
+        try {
+            return winner.get(CONNECT_TIMEOUT_MS + 2_000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            attempts.forEach { it.cancel(true) }
+            throw (e.cause as? IOException) ?: IOException("timeout conectando em $host:$port")
+        }
+    }
+
+    private fun connectOne(addr: InetAddress, port: Int, timeoutMs: Int): Socket {
+        val socket = Socket()
+        try {
+            socket.tcpNoDelay = true
+            socket.keepAlive = true
+            socket.receiveBufferSize = 256 * 1024
+            socket.sendBufferSize = 256 * 1024
+            upstream.bind(socket)
+            socket.connect(InetSocketAddress(addr, port), timeoutMs)
+            socket.soTimeout = 0
+            return socket
+        } catch (e: IOException) {
+            socket.closeQuietly()
+            throw e
+        }
     }
 
     fun bindUpstream(socket: DatagramSocket) = upstream.bind(socket)
@@ -206,9 +263,9 @@ class ProxyServer(
             }
             ConnectionLog.add(label, target, "conexao aberta (pipe puro, sem byte extra)")
             val r = relay(effectiveClient, effectiveIn, remote,
-                onProgress = { up, down ->
+                onProgress = if (ConnectionLog.enabled) ({ up: Long, down: Long ->
                     ConnectionLog.add(label, target, "progresso - subiu ${up}B, desceu ${down}B")
-                })
+                }) else null)
             remote.closeQuietly()
             ConnectionLog.add(label, target,
                 "ok - subiu ${r.up}B, desceu ${r.down}B em ${r.durationMs}ms" +
@@ -231,10 +288,14 @@ class ProxyServer(
     suspend fun relay(
         client: Socket, clientIn: InputStream, remote: Socket,
         onProgress: ((Long, Long) -> Unit)? = null,
+        idleTimeoutMs: Int = 0,
     ): RelayResult {
         val started = System.currentTimeMillis()
-        client.soTimeout = 0
-        remote.soTimeout = 0
+        // Timeout de ociosidade (so proxy generico): pre-conexoes especulativas
+        // do navegador que nunca mandam nada nao seguram thread/socket para
+        // sempre. WhatsApp (chat/midia) chama com 0 = sem timeout.
+        client.soTimeout = idleTimeoutMs
+        remote.soTimeout = idleTimeoutMs
         runCatching { client.tcpNoDelay = true }
         runCatching { remote.tcpNoDelay = true }
         runCatching { client.receiveBufferSize = 256 * 1024 }
@@ -243,7 +304,7 @@ class ProxyServer(
         val downBytes = java.util.concurrent.atomic.AtomicLong(0)
         var nextProgress = 256L * 1024
         return coroutineScope {
-            val up = async(Dispatchers.IO) {
+            val up = async(ioDispatcher) {
                 val (n, err) = copy(clientIn, remote.getOutputStream()) { chunk ->
                     stats.addUp(chunk)
                     val total = upBytes.addAndGet(chunk.toLong())
@@ -256,7 +317,7 @@ class ProxyServer(
                 else { client.closeQuietly(); remote.closeQuietly() }
                 n to err
             }
-            val down = async(Dispatchers.IO) {
+            val down = async(ioDispatcher) {
                 val (n, err) = copy(remote.getInputStream(), client.getOutputStream()) { chunk ->
                     stats.addDown(chunk)
                     downBytes.addAndGet(chunk.toLong())
@@ -283,6 +344,8 @@ class ProxyServer(
                 onBytes(n)
                 total += n
             }
+        } catch (e: SocketTimeoutException) {
+            return total to "ocioso"
         } catch (e: IOException) {
             return total to e.message
         }
@@ -292,8 +355,11 @@ class ProxyServer(
     companion object {
         const val TAG = "ProxyServer"
         const val BUFFER = 64 * 1024
-        const val HANDSHAKE_TIMEOUT_MS = 15_000
-        const val CONNECT_TIMEOUT_MS = 15_000
+        const val HANDSHAKE_TIMEOUT_MS = 10_000
+        const val CONNECT_TIMEOUT_MS = 8_000
+        const val MAX_CONNECTIONS = 192
+        const val GENERIC_IDLE_TIMEOUT_MS = 180_000
+        private const val DNS_TTL_MS = 60_000L
     }
 }
 

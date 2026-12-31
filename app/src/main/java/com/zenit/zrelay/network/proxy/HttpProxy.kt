@@ -36,7 +36,7 @@ class HttpProxy(private val server: ProxyServer) {
                 write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                 flush()
             }
-            val r = server.relay(client, input, remote)
+            val r = server.relay(client, input, remote, idleTimeoutMs = ProxyServer.GENERIC_IDLE_TIMEOUT_MS)
             remote.closeQuietly()
             ConnectionLog.add("HTTP CONNECT", "$host:$port",
                 "ok - subiu ${r.up}B, desceu ${r.down}B em ${r.durationMs}ms")
@@ -63,7 +63,7 @@ class HttpProxy(private val server: ProxyServer) {
         remote.getOutputStream().apply {
             write(rewritten.toByteArray(Charsets.ISO_8859_1)); flush()
         }
-        val r = server.relay(client, input, remote)
+        val r = server.relay(client, input, remote, idleTimeoutMs = ProxyServer.GENERIC_IDLE_TIMEOUT_MS)
         remote.closeQuietly()
         ConnectionLog.add("HTTP", "$host:$port",
             "ok - subiu ${r.up}B, desceu ${r.down}B em ${r.durationMs}ms")

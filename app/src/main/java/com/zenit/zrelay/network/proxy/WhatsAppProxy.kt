@@ -34,7 +34,7 @@ class WhatsAppProxy(
     private val hostIp: () -> String,
     private val onStatus: (String) -> Unit = {},
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + server.ioDispatcher)
     private val listeners = mutableListOf<ServerSocket>()
     @Volatile var boundPorts: List<Int> = emptyList()
         private set
@@ -149,7 +149,7 @@ class WhatsAppProxy(
             // derrubaria o upload de midia apos o handshake.
             ConnectionLog.add(protocol, target, "conexao aberta")
             val r = server.relay(client, client.getInputStream(), remote,
-                onProgress = if (protocol.contains("midia")) ({ up: Long, down: Long ->
+                onProgress = if (protocol.contains("midia") && ConnectionLog.enabled) ({ up: Long, down: Long ->
                     ConnectionLog.add(protocol, target, "progresso upload - subiu ${up}B, desceu ${down}B")
                 }) else null)
             remote.closeQuietly()

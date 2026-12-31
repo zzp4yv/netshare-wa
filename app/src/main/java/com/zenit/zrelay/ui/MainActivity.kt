@@ -87,8 +87,9 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
 fun MainScreen() {
     val context = LocalContext.current
     val state by HotspotStateHolder.state.collectAsState()
-    val logs by ConnectionLog.entries.collectAsState()
     val prefs = remember { Prefs(context) }
+    var logEnabled by remember { mutableStateOf(prefs.logEnabled) }
+    LaunchedEffect(Unit) { ConnectionLog.enabled = prefs.logEnabled }
     var ssid by remember { mutableStateOf(prefs.ssidSuffix) }
     var pass by remember { mutableStateOf(prefs.passphrase) }
     var port by remember { mutableStateOf(prefs.proxyPort.toString()) }
@@ -239,34 +240,15 @@ fun MainScreen() {
             }
         }
 
-        // Logs
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Logs de conexao", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = OnBg)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { ConnectionLog.clear() }) {
-                Text("Limpar", color = Accent, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Card(
-            Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Surface, contentColor = OnSurface),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (logs.isEmpty()) {
-                    Text("Nenhuma conexao ainda. Conecte um cliente e use o WhatsApp ou o navegador.",
-                        color = Muted, fontSize = 14.sp)
-                } else {
-                    logs.take(30).forEach { entry ->
-                        Text(
-                            "${entry.time}  ${entry.protocol}  ${entry.target}  ${entry.detail}",
-                            color = if (entry.ok) OnSurface else Danger,
-                            fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
-                        )
-                    }
-                }
-            }
-        }
+        // Logs (secao isolada: atualizar log nao recompoe a tela toda)
+        LogSection(
+            enabled = logEnabled,
+            onToggle = { on ->
+                logEnabled = on
+                prefs.logEnabled = on
+                ConnectionLog.enabled = on
+            },
+        )
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -284,4 +266,64 @@ fun formatBytes(bytes: Long): String = when {
     bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
     bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
     else -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
+}
+
+@Composable
+private fun LogSection(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Logs de conexao", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = OnBg)
+        Spacer(Modifier.weight(1f))
+        Text(
+            if (enabled) "Ligado" else "Desligado",
+            color = if (enabled) Accent else Muted,
+            fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+        )
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = AccentDark,
+                checkedTrackColor = Accent,
+                uncheckedThumbColor = Muted,
+                uncheckedTrackColor = SurfaceVariant,
+                uncheckedBorderColor = Muted,
+            ),
+        )
+        if (enabled) {
+            TextButton(onClick = { ConnectionLog.clear() }) {
+                Text("Limpar", color = Accent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Surface, contentColor = OnSurface),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!enabled) {
+                Text(
+                    "Log desligado: nada e gravado nem exibido (menos CPU e bateria). " +
+                    "Os contadores de trafego e conexoes continuam funcionando. " +
+                    "Ligue para diagnosticar.",
+                    color = Muted, fontSize = 14.sp, lineHeight = 19.sp,
+                )
+            } else {
+                val logs by ConnectionLog.entries.collectAsState()
+                if (logs.isEmpty()) {
+                    Text("Nenhuma conexao ainda. Conecte um cliente e use o WhatsApp ou o navegador.",
+                        color = Muted, fontSize = 14.sp)
+                } else {
+                    logs.take(30).forEach { entry ->
+                        Text(
+                            "${entry.time}  ${entry.protocol}  ${entry.target}  ${entry.detail}",
+                            color = if (entry.ok) OnSurface else Danger,
+                            fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

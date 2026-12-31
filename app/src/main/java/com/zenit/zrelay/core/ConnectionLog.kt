@@ -3,9 +3,8 @@ package com.zenit.zrelay.core
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 data class LogEntry(
     val time: String,
@@ -15,14 +14,26 @@ data class LogEntry(
     val ok: Boolean,
 )
 
-/** Ultimas conexoes do proxy, para diagnostico na tela. Sem conteudo nem credenciais. */
+/**
+ * Ultimas conexoes do proxy, para diagnostico na tela. Sem conteudo nem
+ * credenciais. Pode ser desligado (toggle na tela, persistido em Prefs):
+ * desligado, add() retorna na hora - nada e gravado nem renderizado, e o
+ * caminho quente do relay nao paga formatacao, lista nova nem recomposicao.
+ * Contadores de trafego (TrafficStats) funcionam independente do log.
+ */
 object ConnectionLog {
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
     val entries: StateFlow<List<LogEntry>> = _entries
-    private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    @Volatile var enabled: Boolean = true
+
+    // DateTimeFormatter e thread-safe (SimpleDateFormat compartilhado nao era:
+    // add() e chamado de dezenas de threads do relay ao mesmo tempo).
+    private val fmt = DateTimeFormatter.ofPattern("HH:mm:ss")
 
     fun add(protocol: String, target: String, detail: String, ok: Boolean = true) {
-        val entry = LogEntry(fmt.format(Date()), protocol, target, detail, ok)
+        if (!enabled) return
+        val entry = LogEntry(LocalTime.now().format(fmt), protocol, target, detail, ok)
         _entries.update { (listOf(entry) + it).take(100) }
     }
 

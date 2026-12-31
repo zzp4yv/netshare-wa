@@ -56,4 +56,18 @@ class UpstreamNetwork(context: Context) {
 
     fun bind(socket: Socket) { runCatching { current?.bindSocket(socket) } }
     fun bind(socket: DatagramSocket) { runCatching { current?.bindSocket(socket) } }
+
+    /**
+     * Resolve DNS PELA rede upstream. InetAddress.getAllByName usa a rede
+     * padrao do aparelho, que com o grupo Wi-Fi Direct ativo pode ser a
+     * interface P2P (sem DNS) ou outra rede lenta - cada CONNECT pagava
+     * essa espera antes mesmo de conectar.
+     */
+    fun resolve(host: String): Array<java.net.InetAddress> {
+        val net = current
+        if (net != null) {
+            runCatching { return net.getAllByName(host) }
+        }
+        return java.net.InetAddress.getAllByName(host)
+    }
 }

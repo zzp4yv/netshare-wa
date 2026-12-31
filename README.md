@@ -46,8 +46,16 @@ figurinha e documento).
 - Buffer de 64 KB, TCP_NODELAY, keep-alive
 - Sem timeout de leitura depois do handshake (video grande nao e cortado)
 - Half-close correto no relay (upload nao trunca a resposta)
-- Ate 256 conexoes simultaneas em coroutines
-- DNS resolvido no servidor, tentando todos os IPs do dominio
+- Ate 192 conexoes simultaneas, cada uma com threads proprias de relay
+  (pool dedicado; o teto de 64 threads do Dispatchers.IO fazia um sentido
+  do relay esperar thread e a navegacao ficar lenta com muitos clientes)
+- DNS resolvido no servidor, pela rede upstream, com cache de 60 s e
+  happy eyeballs (enderecos tentados em paralelo, primeiro que conectar
+  vence) em vez de espera serial de 15 s por endereco
+- Timeout de ociosidade de 3 min no proxy generico (pre-conexoes
+  especulativas nao seguram socket/thread); WhatsApp sem timeout
+- Log de conexao com liga/desliga na tela (persistido): desligado nao
+  grava nem renderiza nada, contadores de trafego continuam
 - UDP ASSOCIATE para QUIC/HTTP3 e midia de chamada, com fallback TCP
   feito pelo proprio cliente
 

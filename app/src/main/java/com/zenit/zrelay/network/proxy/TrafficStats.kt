@@ -14,9 +14,15 @@ class TrafficStats {
     private val active = AtomicInteger(0); private val total = AtomicLong(0)
     private val _flow = MutableStateFlow(Stats())
     val flow: StateFlow<Stats> = _flow
-    fun connectionOpened() { active.incrementAndGet(); total.incrementAndGet(); publish() }
-    fun connectionClosed() { active.decrementAndGet(); publish() }
+    // Sem publish a cada abertura/fechamento: com dezenas de conexoes por
+    // segundo isso recompunha a tela inteira sem parar. O ProxyServer
+    // publica 1x/s e so quando algo mudou.
+    fun connectionOpened() { active.incrementAndGet(); total.incrementAndGet() }
+    fun connectionClosed() { active.decrementAndGet() }
     fun addUp(n: Int) { up.addAndGet(n.toLong()) }
     fun addDown(n: Int) { down.addAndGet(n.toLong()) }
-    fun publish() = _flow.update { Stats(up.get(), down.get(), active.get(), total.get()) }
+    fun publish() {
+        val next = Stats(up.get(), down.get(), active.get(), total.get())
+        _flow.update { if (it == next) it else next }
+    }
 }

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.zenit.zrelay.core.ConnectionLog
 import com.zenit.zrelay.core.HotspotStateHolder
 import com.zenit.zrelay.core.Prefs
 import com.zenit.zrelay.network.UpstreamNetwork
@@ -53,6 +54,7 @@ class HotspotService : Service() {
         acquireLocks()
 
         val prefs = Prefs(this)
+        ConnectionLog.enabled = prefs.logEnabled
         val up = UpstreamNetwork(this).also { it.start() }
         upstream = up
         val server = ProxyServer(port = prefs.proxyPort, upstream = up)

@@ -13,4 +13,7 @@ class Prefs(context: Context) {
     var proxyPort: Int
         get() = sp.getInt("port", 8282)
         set(v) = sp.edit().putInt("port", v).apply()
+    var logEnabled: Boolean
+        get() = sp.getBoolean("log", true)
+        set(v) = sp.edit().putBoolean("log", v).apply()
 }

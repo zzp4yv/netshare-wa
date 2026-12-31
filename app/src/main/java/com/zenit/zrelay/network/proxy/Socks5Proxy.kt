@@ -52,7 +52,7 @@ class Socks5Proxy(private val server: ProxyServer) {
                                  return fail(out, 0x05)
                              }
                 reply(out, 0x00, remote.localAddress, remote.localPort)
-                val r = server.relay(client, input, remote)
+                val r = server.relay(client, input, remote, idleTimeoutMs = ProxyServer.GENERIC_IDLE_TIMEOUT_MS)
                 remote.closeQuietly()
                 ConnectionLog.add("SOCKS5", "$host:$port",
                     "ok - subiu ${r.up}B, desceu ${r.down}B em ${r.durationMs}ms")
@@ -71,7 +71,7 @@ class Socks5Proxy(private val server: ProxyServer) {
         relay.soTimeout = 1_000
         reply(out, 0x00, client.localAddress, relay.localPort)
         val sessions = ConcurrentHashMap<InetSocketAddress, DatagramSocket>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + server.ioDispatcher)
         try {
             val buf = ByteArray(65_535)
             client.soTimeout = 0
@@ -82,8 +82,12 @@ class Socks5Proxy(private val server: ProxyServer) {
                 val clientAddr = packet.socketAddress as InetSocketAddress
                 val session = sessions.getOrPut(dest) {
                     DatagramSocket().also { s ->
+                        s.soTimeout = 60_000
                         server.bindUpstream(s)
-                        scope.launch { pumpBack(s, relay, clientAddr, dest) }
+                        scope.launch {
+                            pumpBack(s, relay, clientAddr, dest)
+                            sessions.remove(dest); s.closeQuietly()
+                        }
                     }
                 }
                 session.send(DatagramPacket(packet.data, payloadOffset, packet.length - payloadOffset, dest))
