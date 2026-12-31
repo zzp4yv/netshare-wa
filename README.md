@@ -1,4 +1,4 @@
-# NetShareWA
+# ZRelay by Zenit
 
 Hotspot via Wi-Fi Direct (sem root) + servidor proxy HTTP/SOCKS5 embutido,
 otimizado para o trafego de midia do WhatsApp (audio, foto, video,
@@ -22,7 +22,7 @@ figurinha e documento).
 2. Abra o app, defina nome/senha/porta e toque em "Ligar".
 3. Conceda as permissoes pedidas (dispositivos Wi-Fi proximos /
    localizacao em Android antigo, notificacoes).
-4. No cliente, conecte no SSID `DIRECT-NW-...` e configure o proxy
+4. No cliente, conecte no SSID `DIRECT-ZR-...` e configure o proxy
    manual para `192.168.49.1:8282` (a tela do app mostra os valores reais).
 5. No WhatsApp do cliente, ative tambem Configuracoes > Armazenamento
    e dados > Proxy com o mesmo host/porta. E o caminho mais confiavel
@@ -70,9 +70,9 @@ O workflow `.github/workflows/android.yml` compila o app a cada push na
 
 1. Checkout + JDK 17 (Temurin) + Gradle 8.9
 2. `gradle assembleDebug` gera o APK instalavel
-3. O APK fica disponivel como artefato `netshare-wa-apk` do run (30 dias)
+3. O APK fica disponivel como artefato `zrelay-apk` do run (30 dias)
 4. Ao empurrar uma tag `v*` (ex.: `v1.0.0`), cria uma Release no GitHub
-   com `netshare-wa.apk` anexado
+   com `zrelay.apk` anexado
 
 O APK gerado e o de debug (assinado com a chave de debug, instalavel em
 qualquer aparelho). Para distribuicao assinada de producao, configure uma
@@ -83,7 +83,7 @@ keystore nos Secrets do repositorio e troque para `assembleRelease`.
 
 O proxy das configuracoes do WhatsApp NAO e SOCKS5 nem HTTP: e
 encaminhamento TCP puro, igual ao servidor oficial WhatsApp/proxy.
-O NetShareWA expoe os listeners compativeis:
+O ZRelay expoe os listeners compativeis:
 
 - Chat: porta 5222 (puro) ou 8443 (TLS terminado no aparelho, cert
   autoassinado) -> g.whatsapp.net:5222 com cabecalho PROXY protocol
