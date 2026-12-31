@@ -40,6 +40,12 @@ class Socks5Proxy(private val server: ProxyServer) {
 
         when (cmd) {
             0x01 -> {
+                val waRoute = server.whatsAppRoute(client, host, port)
+                if (waRoute != null) {
+                    reply(out, 0x00, client.localAddress, client.localPort)
+                    server.relayWhatsApp(client, input, waRoute, "SOCKS5")
+                    return
+                }
                 val remote = try { server.connectUpstream(host, port) }
                              catch (e: IOException) {
                                  ConnectionLog.add("SOCKS5", "$host:$port", "erro: ${e.message}", ok = false)

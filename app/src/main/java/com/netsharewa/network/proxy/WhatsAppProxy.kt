@@ -4,7 +4,6 @@ import android.util.Log
 import com.netsharewa.core.ConnectionLog
 import kotlinx.coroutines.*
 import java.io.IOException
-import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -17,36 +16,54 @@ import javax.net.ssl.SSLSocket
  * IMPORTANTE: o proxy das configuracoes do WhatsApp NAO e SOCKS5 nem HTTP.
  * E encaminhamento TCP puro, igual ao servidor oficial (WhatsApp/proxy,
  * HAProxy):
- *  - chat 443 (TLS terminado aqui com cert autoassinado) -> g.whatsapp.net:5222
- *  - chat 5222 (puro)                                   -> g.whatsapp.net:5222
- *  - chat 80 (puro)                                     -> g.whatsapp.net:80
- *    (nos tres casos com cabecalho PROXY protocol v1, como o send-proxy)
- *  - midia 587/7777 (puro, TLS ponta a ponta)           -> whatsapp.net:443
+ *  - chat 8443 (TLS terminado aqui com cert autoassinado) -> g.whatsapp.net:5222
+ *  - chat 5222 (puro)                                     -> g.whatsapp.net:5222
+ *    (nos dois casos com cabecalho PROXY protocol v1, como o send-proxy)
+ *  - midia 7777/8587 (puro, TLS ponta a ponta)            -> whatsapp.net:443
  *
- * Era a ausencia disso que fazia o WhatsApp nao conectar: ele falava o
- * protocolo dele direto na porta do proxy generico, que tentava ler HTTP.
+ * Portas privilegiadas (<1024: 443, 80, 587) NAO podem ser abertas por app
+ * Android sem root (CAP_NET_BIND_SERVICE) - era isso que derrubava a v1.1:
+ * os listeners 443/80/587 nunca subiam e o cliente recebia ECONNREFUSED.
+ * Por isso os listeners usam portas altas; e o proxy generico (8282) mapeia
+ * pedidos CONNECT/SOCKS5 para o IP do proprio aparelho nas portas classicas
+ * 443/80/5222/8443 (chat) e 587/7777/8587 (midia) para os destinos certos,
+ * entao cliente configurado com 443/587 + proxy de sistema tambem funciona.
  */
 class WhatsAppProxy(
     private val server: ProxyServer,
     private val hostIp: () -> String,
+    private val onStatus: (String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listeners = mutableListOf<ServerSocket>()
     @Volatile var boundPorts: List<Int> = emptyList()
         private set
+    @Volatile var failedPorts: List<String> = emptyList()
+        private set
+    @Volatile var statusText: String = "WhatsApp: subindo listeners..."
+        private set
 
     fun start() {
         scope.launch {
             val bound = mutableListOf<Int>()
+            val failed = mutableListOf<String>()
+            // So portas altas (>=1024): 443/80/587 exigiriam root.
             // Midia primeiro: e o que o Mauricio mais usa.
-            if (listenPlain(MEDIA_PORT, "WA-midia", "whatsapp.net", 443, sendProxyHeader = false)) bound += MEDIA_PORT
-            if (listenPlain(MEDIA_ALT_PORT, "WA-midia", "whatsapp.net", 443, sendProxyHeader = false)) bound += MEDIA_ALT_PORT
-            if (listenPlain(CHAT_PLAIN_PORT, "WA-chat", "g.whatsapp.net", 5222, sendProxyHeader = true)) bound += CHAT_PLAIN_PORT
-            if (listenPlain(CHAT_HTTP_PORT, "WA-chat", "g.whatsapp.net", 80, sendProxyHeader = true)) bound += CHAT_HTTP_PORT
-            if (listenTls(CHAT_TLS_PORT)) bound += CHAT_TLS_PORT
+            fun attempt(ok: Boolean, label: String) { if (!ok) failed += label }
+            attempt(listenPlain(MEDIA_PORT, "WA-midia", "whatsapp.net", 443, sendProxyHeader = false).also { if (it) bound += MEDIA_PORT }, "midia $MEDIA_PORT")
+            attempt(listenPlain(MEDIA_ALT_PORT, "WA-midia", "whatsapp.net", 443, sendProxyHeader = false).also { if (it) bound += MEDIA_ALT_PORT }, "midia $MEDIA_ALT_PORT")
+            attempt(listenPlain(CHAT_PLAIN_PORT, "WA-chat", "g.whatsapp.net", 5222, sendProxyHeader = true).also { if (it) bound += CHAT_PLAIN_PORT }, "chat $CHAT_PLAIN_PORT")
+            attempt(listenTls(CHAT_TLS_PORT).also { if (it) bound += CHAT_TLS_PORT }, "chat TLS $CHAT_TLS_PORT")
             boundPorts = bound
-            Log.i(TAG, "WhatsApp proxy ouvindo nas portas $bound")
-            ConnectionLog.add("WhatsApp", "portas $bound", "listeners de chat/midia ativos", bound.isNotEmpty())
+            failedPorts = failed
+            statusText = buildString {
+                if (bound.isEmpty()) append("WhatsApp: nenhum listener subiu")
+                else append("WhatsApp listeners ativos (bind confirmado): chat 5222/8443 TLS, midia 7777/8587 - portas $bound")
+                if (failed.isNotEmpty()) append(" | falhou: ${failed.joinToString()} (veja logs)")
+            }
+            Log.i(TAG, statusText)
+            ConnectionLog.add("WhatsApp", "listeners", statusText, ok = bound.isNotEmpty() && failed.isEmpty())
+            onStatus(statusText)
         }
     }
 
@@ -67,6 +84,7 @@ class WhatsAppProxy(
             return false
         }
         listeners += ss
+        ConnectionLog.add(protocol, "porta $port", "listener ativo (bind confirmado) -> $destHost:$destPort")
         scope.launch {
             while (isActive) {
                 val client = try { ss.accept() } catch (e: IOException) { break }
@@ -89,6 +107,7 @@ class WhatsAppProxy(
             return false
         }
         listeners += ss
+        ConnectionLog.add("WA-chat TLS", "porta $port", "listener ativo (bind confirmado) -> g.whatsapp.net:5222")
         scope.launch {
             while (isActive) {
                 val client = try { ss.accept() as SSLSocket } catch (e: IOException) { break }
@@ -120,7 +139,7 @@ class WhatsAppProxy(
             val remote = server.connectUpstream(destHost, destPort)
             if (sendProxyHeader) {
                 remote.getOutputStream().apply {
-                    write(proxyHeader(client, destPort).toByteArray(Charsets.US_ASCII))
+                    write(server.proxyProtocolHeader(client, destPort).toByteArray(Charsets.US_ASCII))
                     flush()
                 }
             }
@@ -135,20 +154,12 @@ class WhatsAppProxy(
         }
     }
 
-    /** PROXY protocol v1, igual ao send-proxy do HAProxy oficial. */
-    private fun proxyHeader(client: Socket, destPort: Int): String {
-        val src = client.inetAddress
-        val dst = client.localAddress
-        val family = if (src is Inet4Address) "TCP4" else "TCP6"
-        return "PROXY $family ${src.hostAddress} ${dst.hostAddress} ${client.port} $destPort\r\n"
-    }
-
     companion object {
         const val TAG = "WhatsAppProxy"
-        const val CHAT_TLS_PORT = 443
+        // Portas altas: app sem root nao abre <1024 (443/80/587 recusam bind).
+        const val CHAT_TLS_PORT = 8443
         const val CHAT_PLAIN_PORT = 5222
-        const val CHAT_HTTP_PORT = 80
-        const val MEDIA_PORT = 587
-        const val MEDIA_ALT_PORT = 7777
+        const val MEDIA_PORT = 7777
+        const val MEDIA_ALT_PORT = 8587
     }
 }

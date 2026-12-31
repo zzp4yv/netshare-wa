@@ -159,7 +159,12 @@ fun MainScreen() {
                     InfoLine("Senha", state.passphrase)
                     InfoLine("Proxy generico", "${state.hostIp}:${state.proxyPort} (HTTP/SOCKS5)")
                     if (state.waStatus.isNotEmpty()) {
-                        Text(state.waStatus, color = Warning, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            state.waStatus,
+                            color = if (state.waStatus.contains("falhou") ||
+                                        state.waStatus.contains("nenhum")) Warning else Accent,
+                            fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                        )
                     }
                     InfoLine("Conexoes ativas", state.activeConnections.toString())
                     InfoLine("Trafego", "subiu ${formatBytes(state.bytesUp)} - desceu ${formatBytes(state.bytesDown)}")
@@ -216,10 +221,12 @@ fun MainScreen() {
                     "1) No cliente, conecte no Wi-Fi ${state.ssid.ifEmpty { "DIRECT-NW-..." }} com a senha acima.\n\n" +
                     "2) WhatsApp no cliente: Configuracoes > Armazenamento e dados > Proxy > Usar proxy.\n" +
                     "   Endereco do proxy: $host\n" +
-                    "   Porta do chat: 443   (se nao conectar, tente 5222)\n" +
-                    "   Porta de midia: 587\n" +
-                    "   Atencao: NAO use a porta $p no WhatsApp - ela e do proxy generico. " +
-                    "O proxy do WhatsApp usa as portas 443/5222 (chat) e 587 (midia).\n\n" +
+                    "   Porta do chat: 5222   (alternativa TLS: 8443)\n" +
+                    "   Porta de midia: 7777   (alternativa: 8587)\n" +
+                    "   Atencao: NAO use 443/587 direto - sem root o Android nao abre " +
+                    "portas abaixo de 1024. E nao use a porta $p no WhatsApp, ela e do " +
+                    "proxy generico. (Se o cliente ja estiver com 443/587 E com o proxy " +
+                    "de sistema do passo 3, tambem funciona: o NetShareWA mapeia.)\n\n" +
                     "3) Internet geral no cliente (navegador etc.): proxy manual do Wi-Fi " +
                     "para $host, porta $p (HTTP/SOCKS5).\n" +
                     "   Android: Wi-Fi > rede > Proxy > Manual. iOS: Wi-Fi > (i) > Proxy > Manual. " +

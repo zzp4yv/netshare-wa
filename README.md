@@ -85,12 +85,19 @@ O proxy das configuracoes do WhatsApp NAO e SOCKS5 nem HTTP: e
 encaminhamento TCP puro, igual ao servidor oficial WhatsApp/proxy.
 O NetShareWA expoe os listeners compativeis:
 
-- Chat: porta 443 (TLS terminado no aparelho, cert autoassinado) ou
-  5222/80 (puro) -> g.whatsapp.net:5222/80 com cabecalho PROXY protocol
-- Midia: porta 587 (ou 7777) -> whatsapp.net:443, TLS ponta a ponta
+- Chat: porta 5222 (puro) ou 8443 (TLS terminado no aparelho, cert
+  autoassinado) -> g.whatsapp.net:5222 com cabecalho PROXY protocol
+- Midia: porta 7777 (ou 8587) -> whatsapp.net:443, TLS ponta a ponta
+
+Portas privilegiadas (443/80/587) nao podem ser abertas por app Android
+sem root, por isso os listeners usam portas altas. Alem disso, o proxy
+generico mapeia pedidos CONNECT/SOCKS5 para o IP do proprio aparelho nas
+portas 443/80/5222/8443 (chat) e 587/7777/8587 (midia) para os destinos
+reais - cliente configurado com as portas classicas 443/587 e com proxy
+de sistema apontando para o host tambem funciona.
 
 No WhatsApp do cliente (Configuracoes > Armazenamento e dados > Proxy):
-endereco = IP do host (ex.: 192.168.49.1), porta do chat = 443 (ou 5222),
-porta de midia = 587. A porta 8282 e so do proxy generico HTTP/SOCKS5
+endereco = IP do host (ex.: 192.168.49.1), porta do chat = 5222 (ou 8443),
+porta de midia = 7777. A porta 8282 e so do proxy generico HTTP/SOCKS5
 para o restante da internet. Chamadas de voz/video nao passam por proxy
 (limitacao do WhatsApp).

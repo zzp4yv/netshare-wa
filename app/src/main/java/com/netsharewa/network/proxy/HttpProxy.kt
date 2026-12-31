@@ -16,6 +16,17 @@ class HttpProxy(private val server: ProxyServer) {
         if (method.equals("CONNECT", ignoreCase = true)) {
             // Tunel TLS puro: *.whatsapp.net, *.fbcdn.net, media.*.fna.whatsapp.net
             val (host, port) = parseHostPort(target, 443)
+            // Cliente pedindo o proprio host nas portas do WhatsApp (ex.: 587,
+            // que sem root nao tem listener): mapeia para chat/midia reais.
+            val waRoute = server.whatsAppRoute(client, host, port)
+            if (waRoute != null) {
+                client.getOutputStream().apply {
+                    write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+                    flush()
+                }
+                server.relayWhatsApp(client, input, waRoute, "CONNECT")
+                return
+            }
             val remote = try { server.connectUpstream(host, port) }
                          catch (e: IOException) {
                              ConnectionLog.add("HTTP CONNECT", "$host:$port", "erro: ${e.message}", ok = false)

@@ -58,18 +58,15 @@ class HotspotService : Service() {
         val server = ProxyServer(port = prefs.proxyPort, upstream = up)
         proxy = server
         server.start()
-        val wa = WhatsAppProxy(server) { HotspotStateHolder.state.value.hostIp }
+        val wa = WhatsAppProxy(
+            server,
+            hostIp = { HotspotStateHolder.state.value.hostIp },
+            // Status so apos bind confirmado/falha de cada listener.
+            onStatus = { text -> HotspotStateHolder.update { it.copy(waStatus = text) } },
+        )
         whatsAppProxy = wa
+        HotspotStateHolder.update { it.copy(waStatus = "WhatsApp: subindo listeners...") }
         wa.start()
-        scope.launch {
-            // Da um instante para os listeners subirem e reflete na tela.
-            delay(1500)
-            val ports = wa.boundPorts
-            HotspotStateHolder.update {
-                it.copy(waStatus = if (ports.isEmpty()) "WhatsApp: nenhum listener subiu (veja logs)"
-                        else "WhatsApp: chat 443/5222 + midia 587 ativos (portas $ports)")
-            }
-        }
         scope.launch {
             server.stats.flow.collect { s ->
                 HotspotStateHolder.update {

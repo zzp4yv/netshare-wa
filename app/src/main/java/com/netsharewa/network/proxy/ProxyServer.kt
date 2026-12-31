@@ -8,6 +8,8 @@ import java.io.*
 import java.net.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 
 /**
  * Proxy HTTP + SOCKS5 na mesma porta (sniffing do primeiro byte).
@@ -24,15 +26,24 @@ class ProxyServer(
     private val gate = Semaphore(256)
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var localAddrsCache: Pair<Long, Set<String>> = 0L to emptySet()
+    @Volatile private var waTlsContext: Pair<String, SSLContext>? = null
 
     fun start() {
         scope.launch {
-            val ss = ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress("0.0.0.0", port))
+            val ss = try {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress("0.0.0.0", port))
+                }
+            } catch (e: IOException) {
+                ConnectionLog.add("Proxy generico", "porta $port", "falha ao ouvir: ${e.message}", ok = false)
+                Log.e(TAG, "nao consegui ouvir na porta $port: ${e.message}")
+                return@launch
             }
             server = ss
             Log.i(TAG, "Proxy ouvindo em 0.0.0.0:$port (HTTP + SOCKS5)")
+            ConnectionLog.add("Proxy generico", "porta $port", "listener ativo (bind confirmado) - HTTP/SOCKS5")
             while (isActive) {
                 val client = try { ss.accept() } catch (e: IOException) { break }
                 if (!gate.tryAcquire()) { client.closeQuietly(); continue }
@@ -72,7 +83,7 @@ class ProxyServer(
             first == 0x05 -> Socks5Proxy(this).handle(client, input)
             first == 0x16 -> ConnectionLog.add(
                 "TLS direto", client.remoteSocketAddress.toString(),
-                "cliente falou TLS na porta do proxy generico - para WhatsApp use host com chat 443/5222 e midia 587",
+                "cliente falou TLS na porta do proxy generico - para WhatsApp use host com chat 5222 (ou 8443 TLS) e midia 7777",
                 ok = false)
             else -> HttpProxy(this).handle(client, input)
         }
@@ -103,6 +114,103 @@ class ProxyServer(
     }
 
     fun bindUpstream(socket: DatagramSocket) = upstream.bind(socket)
+
+    /** PROXY protocol v1, igual ao send-proxy do HAProxy oficial do WhatsApp. */
+    fun proxyProtocolHeader(client: Socket, destPort: Int): String {
+        val src = client.inetAddress
+        val dst = client.localAddress
+        val family = if (src is Inet4Address) "TCP4" else "TCP6"
+        return "PROXY $family ${src.hostAddress} ${dst.hostAddress} ${client.port} $destPort\r\n"
+    }
+
+    data class WaRoute(
+        val protocol: String, val destHost: String, val destPort: Int,
+        val sendProxyHeader: Boolean, val terminateTls: Boolean, val requestedPort: Int,
+    )
+
+    /**
+     * Mapeamento loopback: cliente com proxy de sistema apontando para este
+     * aparelho pede CONNECT/SOCKS5 para o IP do host nas portas do WhatsApp
+     * (inclusive as classicas 443/587, que sem root nao tem listener direto).
+     * Encaminhamos internamente para o destino real do chat/midia.
+     */
+    fun whatsAppRoute(client: Socket, host: String, port: Int): WaRoute? {
+        if (!isLocalAddress(client, host)) return null
+        return when (port) {
+            587, 7777, 8587 -> WaRoute("WA-midia", "whatsapp.net", 443,
+                sendProxyHeader = false, terminateTls = false, requestedPort = port)
+            5222, 80 -> WaRoute("WA-chat", "g.whatsapp.net", 5222,
+                sendProxyHeader = true, terminateTls = false, requestedPort = port)
+            443, 8443 -> WaRoute("WA-chat TLS", "g.whatsapp.net", 5222,
+                sendProxyHeader = true, terminateTls = true, requestedPort = port)
+            else -> null
+        }
+    }
+
+    private fun isLocalAddress(client: Socket, host: String): Boolean {
+        val h = host.trim().trim('[', ']').substringBefore('%').lowercase()
+        if (h == "localhost") return true
+        if (h == client.localAddress?.hostAddress?.lowercase()) return true
+        val isIpLiteral = h.contains(':') || (h.contains('.') && h.all { it.isDigit() || it == '.' })
+        if (!isIpLiteral) return false
+        val addr = runCatching { InetAddress.getByName(h) }.getOrNull() ?: return false
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress) return true
+        return h in localAddresses()
+    }
+
+    private fun localAddresses(): Set<String> {
+        val now = System.currentTimeMillis()
+        val (at, cached) = localAddrsCache
+        if (now - at < 10_000 && cached.isNotEmpty()) return cached
+        val addrs = mutableSetOf<String>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val e = ifaces.nextElement().inetAddresses
+                while (e.hasMoreElements()) e.nextElement().hostAddress?.let { addrs += it.lowercase() }
+            }
+        }
+        localAddrsCache = now to addrs
+        return addrs
+    }
+
+    /**
+     * Relay de uma rota WhatsApp vinda do proxy generico (CONNECT/SOCKS5).
+     * O chamador ja respondeu o handshake do proxy (200/reply SOCKS5).
+     * Chat 443/8443: termina o TLS aqui (cert autoassinado) e encaminha o
+     * protocolo puro do chat com PROXY protocol v1, igual ao listener direto.
+     */
+    suspend fun relayWhatsApp(client: Socket, input: InputStream, route: WaRoute, via: String) {
+        val label = "${route.protocol} via $via"
+        val target = "host:${route.requestedPort} -> ${route.destHost}:${route.destPort}"
+        try {
+            val remote = connectUpstream(route.destHost, route.destPort)
+            if (route.sendProxyHeader) {
+                remote.getOutputStream().apply {
+                    write(proxyProtocolHeader(client, route.destPort).toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+            }
+            var effectiveClient: Socket = client
+            var effectiveIn: InputStream = input
+            if (route.terminateTls) {
+                val hostIp = client.localAddress?.hostAddress ?: "192.168.49.1"
+                val ctx = waTlsContext?.takeIf { it.first == hostIp }?.second
+                    ?: SelfSignedCert.sslContext(hostIp).also { waTlsContext = hostIp to it }
+                val ssl = ctx.socketFactory.createSocket(client, hostIp, client.localPort, true) as SSLSocket
+                ssl.useClientMode = false
+                ssl.soTimeout = HANDSHAKE_TIMEOUT_MS
+                ssl.startHandshake()
+                effectiveClient = ssl
+                effectiveIn = ssl.inputStream
+            }
+            val (up, down) = relay(effectiveClient, effectiveIn, remote)
+            remote.closeQuietly()
+            ConnectionLog.add(label, target, "ok - subiu ${up}B, desceu ${down}B")
+        } catch (e: Exception) {
+            ConnectionLog.add(label, target, "erro: ${e.message}", ok = false)
+        }
+    }
 
     /** Retorna (bytes enviados, bytes recebidos). */
     suspend fun relay(client: Socket, clientIn: InputStream, remote: Socket): Pair<Long, Long> {
