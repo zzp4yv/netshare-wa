@@ -1,0 +1,147 @@
+package com.netsharewa.network.proxy
+
+import kotlinx.coroutines.*
+import java.io.*
+import java.net.*
+import java.util.concurrent.ConcurrentHashMap
+
+class Socks5Proxy(private val server: ProxyServer) {
+
+    suspend fun handle(client: Socket, input: BufferedInputStream) {
+        val ver = input.read(); val nMethods = input.read()
+        if (ver != 0x05 || nMethods <= 0) return
+        val methods = ByteArray(nMethods).also { readFully(input, it) }
+        val out = client.getOutputStream()
+        if (methods.none { (it.toInt() and 0xFF) == 0x00 }) {
+            out.write(byteArrayOf(0x05, 0xFF.toByte())); out.flush(); return
+        }
+        out.write(byteArrayOf(0x05, 0x00)); out.flush()
+
+        val head = ByteArray(4).also { readFully(input, it) }
+        if ((head[0].toInt() and 0xFF) != 0x05) return
+        val cmd = head[1].toInt() and 0xFF
+        val atyp = head[3].toInt() and 0xFF
+        val (host, port) = readAddress(input, atyp) ?: return fail(out, 0x08)
+
+        when (cmd) {
+            0x01 -> {
+                val remote = try { server.connectUpstream(host, port) }
+                             catch (e: IOException) { return fail(out, 0x05) }
+                reply(out, 0x00, remote.localAddress, remote.localPort)
+                server.relay(client, input, remote)
+                remote.closeQuietly()
+            }
+            0x03 -> udpAssociate(client, out)
+            else -> fail(out, 0x07)
+        }
+    }
+
+    /**
+     * Relay UDP (QUIC/HTTP3 e midia de chamada), RFC 1928.
+     * Uma sessao por destino; vive enquanto o TCP de controle estiver aberto.
+     */
+    private suspend fun udpAssociate(client: Socket, out: OutputStream) {
+        val relay = DatagramSocket(0, InetAddress.getByName("0.0.0.0"))
+        relay.soTimeout = 1_000
+        reply(out, 0x00, client.localAddress, relay.localPort)
+        val sessions = ConcurrentHashMap<InetSocketAddress, DatagramSocket>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val buf = ByteArray(65_535)
+            client.soTimeout = 0
+            while (!client.isClosed) {
+                val packet = DatagramPacket(buf, buf.size)
+                try { relay.receive(packet) } catch (e: SocketTimeoutException) { continue }
+                val (dest, payloadOffset) = parseUdpHeader(packet.data, packet.length) ?: continue
+                val clientAddr = packet.socketAddress as InetSocketAddress
+                val session = sessions.getOrPut(dest) {
+                    DatagramSocket().also { s ->
+                        server.bindUpstream(s)
+                        scope.launch { pumpBack(s, relay, clientAddr, dest) }
+                    }
+                }
+                session.send(DatagramPacket(packet.data, payloadOffset, packet.length - payloadOffset, dest))
+                server.stats.addUp(packet.length - payloadOffset)
+            }
+        } catch (_: IOException) {
+        } finally {
+            scope.cancel()
+            sessions.values.forEach { it.closeQuietly() }
+            relay.closeQuietly()
+        }
+    }
+
+    private fun pumpBack(session: DatagramSocket, relay: DatagramSocket,
+                         clientAddr: InetSocketAddress, remote: InetSocketAddress) {
+        val buf = ByteArray(65_535)
+        try {
+            while (true) {
+                val p = DatagramPacket(buf, buf.size)
+                session.receive(p)
+                val wrapped = udpHeader(remote) + p.data.copyOf(p.length)
+                relay.send(DatagramPacket(wrapped, wrapped.size, clientAddr))
+                server.stats.addDown(p.length)
+            }
+        } catch (_: IOException) { }
+    }
+
+    private fun readAddress(input: InputStream, atyp: Int): Pair<String, Int>? {
+        val host = when (atyp) {
+            0x01 -> InetAddress.getByAddress(ByteArray(4).also { readFully(input, it) }).hostAddress
+            0x03 -> {
+                val len = input.read(); if (len <= 0) return null
+                String(ByteArray(len).also { readFully(input, it) }, Charsets.UTF_8)
+            }
+            0x04 -> InetAddress.getByAddress(ByteArray(16).also { readFully(input, it) }).hostAddress
+            else -> return null
+        } ?: return null
+        val p = ByteArray(2).also { readFully(input, it) }
+        val port = ((p[0].toInt() and 0xFF) shl 8) or (p[1].toInt() and 0xFF)
+        return host to port
+    }
+
+    private fun parseUdpHeader(data: ByteArray, length: Int): Pair<InetSocketAddress, Int>? {
+        if (length < 4 || data[2].toInt() != 0) return null // FRAG != 0: descartar
+        var offset = 4
+        val host: String = when (data[3].toInt() and 0xFF) {
+            0x01 -> { if (length < offset + 6) return null
+                      InetAddress.getByAddress(data.copyOfRange(offset, offset + 4)).hostAddress!!.also { offset += 4 } }
+            0x03 -> { val len = data[offset].toInt() and 0xFF; offset++
+                      if (length < offset + len + 2) return null
+                      String(data, offset, len, Charsets.UTF_8).also { offset += len } }
+            0x04 -> { if (length < offset + 18) return null
+                      InetAddress.getByAddress(data.copyOfRange(offset, offset + 16)).hostAddress!!.also { offset += 16 } }
+            else -> return null
+        }
+        val port = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+        offset += 2
+        return InetSocketAddress(InetAddress.getByName(host), port) to offset
+    }
+
+    private fun udpHeader(remote: InetSocketAddress): ByteArray {
+        val ip = remote.address.address
+        val atyp: Byte = if (ip.size == 4) 0x01 else 0x04
+        return byteArrayOf(0, 0, 0, atyp) + ip +
+               byteArrayOf((remote.port shr 8).toByte(), remote.port.toByte())
+    }
+
+    private fun reply(out: OutputStream, rep: Int, addr: InetAddress, port: Int) {
+        val ip = addr.address
+        val atyp: Byte = if (ip.size == 4) 0x01 else 0x04
+        out.write(byteArrayOf(0x05, rep.toByte(), 0x00, atyp) + ip +
+                  byteArrayOf((port shr 8).toByte(), port.toByte()))
+        out.flush()
+    }
+
+    private fun fail(out: OutputStream, rep: Int) =
+        reply(out, rep, InetAddress.getByName("0.0.0.0"), 0)
+
+    private fun readFully(input: InputStream, buf: ByteArray) {
+        var read = 0
+        while (read < buf.size) {
+            val n = input.read(buf, read, buf.size - read)
+            if (n == -1) throw EOFException()
+            read += n
+        }
+    }
+}

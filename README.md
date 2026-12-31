@@ -1,0 +1,79 @@
+# NetShareWA
+
+Hotspot via Wi-Fi Direct (sem root) + servidor proxy HTTP/SOCKS5 embutido,
+otimizado para o trafego de midia do WhatsApp (audio, foto, video,
+figurinha e documento).
+
+## Como compilar
+
+1. Abra a pasta no Android Studio (Hedgehog ou mais novo).
+2. Deixe o Gradle sincronizar (baixa AGP 8.7.3, Kotlin 2.0.21, Compose BOM).
+3. Rode no aparelho fisico (Wi-Fi Direct nao funciona bem em emulador),
+   Android 10 ou mais novo. `minSdk = 26`, `targetSdk = 35`.
+
+> Este projeto foi gerado em arquivos, sem compilacao no ambiente de
+> origem (sem Android SDK). Se o Android Studio apontar algum ajuste de
+> versao de dependencia, aceite a sugestao dele.
+
+## Como usar
+
+1. Ligue os dados moveis (ou conecte num Wi-Fi) no aparelho que vai
+   compartilhar.
+2. Abra o app, defina nome/senha/porta e toque em "Ligar".
+3. Conceda as permissoes pedidas (dispositivos Wi-Fi proximos /
+   localizacao em Android antigo, notificacoes).
+4. No cliente, conecte no SSID `DIRECT-NW-...` e configure o proxy
+   manual para `192.168.49.1:8282` (a tela do app mostra os valores reais).
+5. No WhatsApp do cliente, ative tambem Configuracoes > Armazenamento
+   e dados > Proxy com o mesmo host/porta. E o caminho mais confiavel
+   para midia, porque nem todo app respeita o proxy do sistema.
+
+## Arquitetura
+
+- `ui/` - Jetpack Compose (tela unica, instrucoes, trafego ao vivo)
+- `service/HotspotService` - ForegroundService (tipo connectedDevice),
+  notificacao persistente, WakeLock + WifiLock
+- `network/WifiDirectManager` - WifiP2pManager: cria o grupo, le
+  SSID/senha/IP/clientes
+- `network/UpstreamNetwork` - mantem a rede com internet e prende nela
+  todo socket de saida (anti-loop da interface P2P)
+- `network/proxy/` - HTTP CONNECT + HTTP puro e SOCKS5 CONNECT +
+  UDP ASSOCIATE na mesma porta (sniffing do primeiro byte)
+
+## Por que a midia do WhatsApp nao trava
+
+- Tunel TLS puro no CONNECT, sem interceptacao/inspecao SSL
+- Buffer de 64 KB, TCP_NODELAY, keep-alive
+- Sem timeout de leitura depois do handshake (video grande nao e cortado)
+- Half-close correto no relay (upload nao trunca a resposta)
+- Ate 256 conexoes simultaneas em coroutines
+- DNS resolvido no servidor, tentando todos os IPs do dominio
+- UDP ASSOCIATE para QUIC/HTTP3 e midia de chamada, com fallback TCP
+  feito pelo proprio cliente
+
+## Limitacoes conhecidas / proximos passos
+
+- Modo cliente com VpnService (tun2socks) nao incluido: exige biblioteca
+  nativa (ex.: hev-socks5-tunnel) para apps que ignoram proxy. O proxy
+  interno do WhatsApp cobre o caso de midia sem VPN.
+- Alguns aparelhos (Samsung/Xiaomi) limitam grupo P2P com dados moveis
+  ou exigem Wi-Fi ligado mesmo sem rede conectada. Mantenha o Wi-Fi ligado.
+- Operadoras podem detectar tethering por TTL/DPI em alguns planos;
+  o proxy ajuda, mas nao e garantia contra bloqueio contratual.
+- Autenticacao no proxy (usuario/senha SOCKS5 e Basic no HTTP) e um
+  proximo passo natural se for usar em ambiente com terceiros por perto.
+
+## CI/CD (GitHub Actions)
+
+O workflow `.github/workflows/android.yml` compila o app a cada push na
+`main`, em pull requests e manualmente (workflow_dispatch):
+
+1. Checkout + JDK 17 (Temurin) + Gradle 8.9
+2. `gradle assembleDebug` gera o APK instalavel
+3. O APK fica disponivel como artefato `netshare-wa-apk` do run (30 dias)
+4. Ao empurrar uma tag `v*` (ex.: `v1.0.0`), cria uma Release no GitHub
+   com `netshare-wa.apk` anexado
+
+O APK gerado e o de debug (assinado com a chave de debug, instalavel em
+qualquer aparelho). Para distribuicao assinada de producao, configure uma
+keystore nos Secrets do repositorio e troque para `assembleRelease`.
