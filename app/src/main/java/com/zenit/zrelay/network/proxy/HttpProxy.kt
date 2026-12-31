@@ -19,6 +19,10 @@ class HttpProxy(private val server: ProxyServer) {
             // Cliente pedindo o proprio host nas portas do WhatsApp (ex.: 587,
             // que sem root nao tem listener): mapeia para chat/midia reais.
             val waRoute = server.whatsAppRoute(client, host, port)
+            if (waRoute != null && server.waMediaBlocked(waRoute)) {
+                server.logWaMediaBlocked("CONNECT")
+                return reply(client, 403, "Forbidden - WA-midia e recurso Pro")
+            }
             if (waRoute != null) {
                 client.getOutputStream().apply {
                     write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())

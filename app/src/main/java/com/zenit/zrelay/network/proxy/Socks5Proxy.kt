@@ -1,6 +1,7 @@
 package com.zenit.zrelay.network.proxy
 
 import com.zenit.zrelay.core.ConnectionLog
+import com.zenit.zrelay.network.ClientTracker
 import kotlinx.coroutines.*
 import java.io.*
 import java.net.*
@@ -14,11 +15,31 @@ class Socks5Proxy(private val server: ProxyServer) {
         val methods = ByteArray(nMethods).also { readFully(input, it) }
             .map { it.toInt() and 0xFF }
         val out = client.getOutputStream()
+        // Pro com usuario/senha configurados: exige RFC 1929 e valida.
+        // Free (ou Pro sem configurar): aceita qualquer credencial, como antes.
+        val required = com.zenit.zrelay.core.Entitlements.requiredSocksCredentials()
         when {
+            required != null && 0x02 in methods -> {
+                out.write(byteArrayOf(0x05, 0x02)); out.flush()
+                val authVer = input.read()
+                val userLen = input.read()
+                if (authVer != 0x01 || userLen < 0) return
+                val user = String(ByteArray(userLen).also { readFully(input, it) }, Charsets.UTF_8)
+                val passLen = input.read()
+                if (passLen < 0) return
+                val pass = String(ByteArray(passLen).also { readFully(input, it) }, Charsets.UTF_8)
+                val okAuth = user == required.first && pass == required.second
+                out.write(byteArrayOf(0x01, if (okAuth) 0x00 else 0x01)); out.flush()
+                if (!okAuth) {
+                    ConnectionLog.add("SOCKS5", client.inetAddress?.hostAddress ?: "?",
+                        "autenticacao recusada (usuario/senha Pro nao conferem)", ok = false)
+                    return
+                }
+            }
+            required != null -> { out.write(byteArrayOf(0x05, 0xFF.toByte())); out.flush(); return }
             0x00 in methods -> { out.write(byteArrayOf(0x05, 0x00)); out.flush() }
             0x02 in methods -> {
-                // RFC 1929 usuario/senha: aceita qualquer credencial (rede local
-                // do hotspot; nao registramos usuario nem senha no log).
+                // RFC 1929: aceita qualquer credencial (nao registramos no log).
                 out.write(byteArrayOf(0x05, 0x02)); out.flush()
                 val authVer = input.read()
                 val userLen = input.read()
@@ -41,6 +62,10 @@ class Socks5Proxy(private val server: ProxyServer) {
         when (cmd) {
             0x01 -> {
                 val waRoute = server.whatsAppRoute(client, host, port)
+                if (waRoute != null && server.waMediaBlocked(waRoute)) {
+                    server.logWaMediaBlocked("SOCKS5")
+                    return fail(out, 0x02)
+                }
                 if (waRoute != null) {
                     reply(out, 0x00, client.localAddress, client.localPort)
                     server.relayWhatsApp(client, input, waRoute, "SOCKS5")
@@ -92,6 +117,7 @@ class Socks5Proxy(private val server: ProxyServer) {
                 }
                 session.send(DatagramPacket(packet.data, payloadOffset, packet.length - payloadOffset, dest))
                 server.stats.addUp(packet.length - payloadOffset)
+                ClientTracker.addBytes(client.inetAddress?.hostAddress, up = packet.length - payloadOffset)
             }
         } catch (_: IOException) {
         } finally {

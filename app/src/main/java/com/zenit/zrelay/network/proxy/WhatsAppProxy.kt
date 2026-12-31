@@ -2,6 +2,7 @@ package com.zenit.zrelay.network.proxy
 
 import android.util.Log
 import com.zenit.zrelay.core.ConnectionLog
+import com.zenit.zrelay.core.Entitlements
 import com.zenit.zrelay.network.ClientTracker
 import kotlinx.coroutines.*
 import java.io.IOException
@@ -59,7 +60,11 @@ class WhatsAppProxy(
             failedPorts = failed
             statusText = buildString {
                 if (bound.isEmpty()) append("WhatsApp: nenhum listener subiu")
-                else append("WhatsApp listeners ativos (bind confirmado): chat 5222/8443 TLS, midia 7777/8587 - portas $bound")
+                else if (Entitlements.waMediaAllowed)
+                    append("WhatsApp listeners ativos (bind confirmado): chat 5222/8443 TLS, midia 7777/8587 - portas $bound")
+                else
+                    append("WhatsApp chat ativo (5222/8443 TLS); midia bloqueada no Free " +
+                        "(foto/audio/video sao Pro) - portas $bound")
                 if (failed.isNotEmpty()) append(" | falhou: ${failed.joinToString()} (veja logs)")
             }
             Log.i(TAG, statusText)
@@ -133,8 +138,13 @@ class WhatsAppProxy(
         client: Socket, protocol: String, destHost: String, destPort: Int, sendProxyHeader: Boolean,
     ) {
         val target = "$destHost:$destPort"
+        if (protocol.contains("midia") && !Entitlements.waMediaAllowed) {
+            server.logWaMediaBlocked("listener direto")
+            client.closeQuietly()
+            return
+        }
+        if (!server.admit(client, protocol)) return
         server.stats.connectionOpened()
-        ClientTracker.connectionOpened(client.inetAddress?.hostAddress)
         try {
             client.tcpNoDelay = true
             client.keepAlive = true

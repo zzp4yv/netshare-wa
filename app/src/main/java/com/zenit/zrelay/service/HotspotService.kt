@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.zenit.zrelay.core.ConnectionLog
+import com.zenit.zrelay.core.Entitlements
 import com.zenit.zrelay.core.HotspotStateHolder
 import com.zenit.zrelay.core.Prefs
 import com.zenit.zrelay.network.ClientTracker
@@ -55,6 +56,8 @@ class HotspotService : Service() {
         acquireLocks()
 
         val prefs = Prefs(this)
+        Entitlements.init(this)
+        Entitlements.onHotspotStarted()
         ConnectionLog.enabled = prefs.logEnabled
         val up = UpstreamNetwork(this).also { it.start() }
         upstream = up
@@ -83,6 +86,9 @@ class HotspotService : Service() {
         scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(1_000)
+                if (Entitlements.tickSession()) {
+                    updateNotification("Sessao Free expirada - proxies pausados, renove no app")
+                }
                 val hostIp = HotspotStateHolder.state.value.hostIp
                 val clients = ClientTracker.snapshot(hostIp)
                 HotspotStateHolder.update {
@@ -114,6 +120,7 @@ class HotspotService : Service() {
     }
 
     private fun stopAll() {
+        Entitlements.onHotspotStopped()
         wifiDirect?.stop(); wifiDirect = null
         whatsAppProxy?.stop(); whatsAppProxy = null
         proxy?.stop(); proxy = null

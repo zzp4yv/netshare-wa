@@ -109,3 +109,58 @@ endereco = IP do host (ex.: 192.168.49.1), porta do chat = 5222 (ou 8443),
 porta de midia = 7777. A porta 8282 e so do proxy generico HTTP/SOCKS5
 para o restante da internet. Chamadas de voz/video nao passam por proxy
 (limitacao do WhatsApp).
+
+## Tiers Free / Pro (v1.5)
+
+Modulo unico de entitlements em `core/Entitlements.kt`: todos os limites
+sao constantes nomeadas num lugar so, consultadas por UI e proxies.
+
+| Recurso | Free | Pro |
+|---|---|---|
+| Clientes conectados | 1 | Ilimitados |
+| Sessoes | 30 min renovaveis (um toque, sem derrubar a rede) | Sem limite |
+| WhatsApp chat (texto) | Sim | Sim |
+| WhatsApp midia (foto/audio/video) | Nao | Sim |
+| Proxy HTTP/SOCKS5 | Sim | Sim |
+| SOCKS5 com usuario/senha | Nao (aceita qualquer credencial) | Sim, configuravel |
+| Estatisticas | Totais gerais | Por cliente (bytes/conexoes) |
+| Log de conexoes | Ultimas 20 | Ultimas 100 + exportar/compartilhar |
+
+Preco sugerido: **R$ 29,90, compra unica** (texto em
+`Entitlements.PRICE_TEXT`). Selo FREE/PRO na tela principal abre a tela
+de upgrade com o comparativo.
+
+Enforcement: cliente alem do limite no Free e recusado (log + aviso na
+tela, quem ja esta conectado nao cai); sessao Free expirada pausa os
+proxies mantendo o hotspot de pe, com botao "Renovar +30 min"; midia do
+WhatsApp no Free e recusada nos listeners diretos e no mapeamento
+loopback (CONNECT 403 / SOCKS5 negado), com log `WA-midia bloqueado no
+Free`; chat continua funcionando.
+
+### Billing: estado atual e como publicar
+
+A UI fala com a interface `BillingRepository` (`core/Billing.kt`).
+Hoje o provedor e o **de teste** (`TestBillingRepository`): o padrao ao
+atualizar/instalar e **Pro de teste ativo**, para ninguem ser bloqueado
+de surpresa, e a tela de upgrade tem botoes rotulados de teste para
+alternar Free/Pro e validar os dois tiers no aparelho.
+
+Para ligar o Google Play Billing real:
+
+1. Play Console > seu app > Monetizar > Produtos > Produtos no app >
+   Criar produto: produto gerenciado (compra unica), ID
+   **`zrelay_pro`** (`Entitlements.PRODUCT_ID`), nome "ZRelay Pro",
+   preco R$ 29,90, ativar.
+2. Adicionar a dependencia `com.android.billingclient:billing-ktx`
+   (versao atual) em `app/build.gradle.kts` e a permissao
+   `com.android.vending.BILLING` no manifest.
+3. Implementar `PlayBillingRepository`: `BillingClient` com
+   `PurchasesUpdatedListener`, `queryProductDetails` para preco real,
+   `launchBillingFlow` na compra, `acknowledgePurchase` apos sucesso e
+   `queryPurchasesAsync` em "Restaurar compra"; em sucesso chamar
+   `Entitlements.setTier(Tier.PRO, TierSource.PURCHASE)`.
+4. Trocar `Billing.provider` para `PlayBillingRepository`, remover a
+   area de teste da tela de upgrade e o padrao Pro de teste em
+   `Entitlements.init` (primeira execucao passa a ser Free).
+5. Testar com conta de teste de licenca no Play Console (trilha interna)
+   antes de publicar: compra, restauracao apos reinstalar e reembolso.

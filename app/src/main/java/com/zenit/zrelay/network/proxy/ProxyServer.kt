@@ -2,6 +2,7 @@ package com.zenit.zrelay.network.proxy
 
 import android.util.Log
 import com.zenit.zrelay.core.ConnectionLog
+import com.zenit.zrelay.core.Entitlements
 import com.zenit.zrelay.network.ClientTracker
 import com.zenit.zrelay.network.UpstreamNetwork
 import kotlinx.coroutines.*
@@ -59,9 +60,9 @@ class ProxyServer(
             while (isActive) {
                 val client = try { ss.accept() } catch (e: IOException) { break }
                 if (!gate.tryAcquire()) { client.closeQuietly(); continue }
+                if (!admit(client, "Proxy generico")) { gate.release(); continue }
                 clients += client
                 stats.connectionOpened()
-                ClientTracker.connectionOpened(client.inetAddress?.hostAddress)
                 launch {
                     try { handle(client) }
                     catch (e: Exception) { Log.d(TAG, "conexao encerrada: ${e.message}") }
@@ -83,6 +84,55 @@ class ProxyServer(
         clients.forEach { it.closeQuietly() }
         scope.cancel()
         (ioDispatcher as? ExecutorCoroutineDispatcher)?.close()
+    }
+
+    /**
+     * Porta de entrada de toda conexao (generico e WhatsApp): sessao Free
+     * pausada recusa tudo; limite de clientes do Free recusa o IP excedente
+     * sem derrubar quem ja esta conectado. Log com throttle para nao
+     * inundar a tela com recusas repetidas do mesmo cliente.
+     */
+    fun admit(client: Socket, protocol: String): Boolean {
+        val ip = client.inetAddress?.hostAddress
+        if (Entitlements.proxiesPaused) {
+            logThrottled("sessao-pausada", protocol, ip ?: "?",
+                "recusado: sessao Free expirada (proxies pausados) - renove no app")
+            client.closeQuietly()
+            return false
+        }
+        if (!ClientTracker.tryAdmit(ip)) {
+            logThrottled("limite-clientes-$ip", protocol, ip ?: "?",
+                "recusado: limite de ${Entitlements.MAX_CLIENTS_FREE} cliente(s) do Free " +
+                "atingido - ative o Pro para clientes ilimitados")
+            Entitlements.postNotice(
+                "Cliente ${ip ?: "?"} recusado: o Free permite " +
+                "${Entitlements.MAX_CLIENTS_FREE} cliente por vez. Ative o Pro " +
+                "para clientes ilimitados.")
+            client.closeQuietly()
+            return false
+        }
+        return true
+    }
+
+    private val lastBlockLog = ConcurrentHashMap<String, Long>()
+    private fun logThrottled(key: String, protocol: String, target: String, detail: String) {
+        val now = System.currentTimeMillis()
+        val last = lastBlockLog[key] ?: 0L
+        if (now - last < 10_000) return
+        lastBlockLog[key] = now
+        ConnectionLog.add(protocol, target, detail, ok = false)
+    }
+
+    /** Rota de midia do WhatsApp bloqueada no Free? (chat sempre passa) */
+    fun waMediaBlocked(route: WaRoute): Boolean =
+        route.protocol.contains("midia") && !Entitlements.waMediaAllowed
+
+    fun logWaMediaBlocked(via: String) {
+        logThrottled("wa-midia-free", "WA-midia via $via", "whatsapp.net:443",
+            "WA-midia bloqueado no Free - foto/audio/video sao recurso Pro; chat continua")
+        Entitlements.postNotice(
+            "Midia do WhatsApp bloqueada no Free (chat funciona). " +
+            "Ative o Pro para foto, audio e video.")
     }
 
     private suspend fun handle(client: Socket) {
@@ -294,6 +344,7 @@ class ProxyServer(
         idleTimeoutMs: Int = 0,
     ): RelayResult {
         val started = System.currentTimeMillis()
+        val clientIp = client.inetAddress?.hostAddress
         // Timeout de ociosidade (so proxy generico): pre-conexoes especulativas
         // do navegador que nunca mandam nada nao seguram thread/socket para
         // sempre. WhatsApp (chat/midia) chama com 0 = sem timeout.
@@ -310,6 +361,7 @@ class ProxyServer(
             val up = async(ioDispatcher) {
                 val (n, err) = copy(clientIn, remote.getOutputStream()) { chunk ->
                     stats.addUp(chunk)
+                    ClientTracker.addBytes(clientIp, up = chunk)
                     val total = upBytes.addAndGet(chunk.toLong())
                     if (onProgress != null && total >= nextProgress) {
                         nextProgress = total + 256L * 1024
@@ -323,6 +375,7 @@ class ProxyServer(
             val down = async(ioDispatcher) {
                 val (n, err) = copy(remote.getInputStream(), client.getOutputStream()) { chunk ->
                     stats.addDown(chunk)
+                    ClientTracker.addBytes(clientIp, down = chunk)
                     downBytes.addAndGet(chunk.toLong())
                 }
                 if (err == null) runCatching { client.shutdownOutput() }
