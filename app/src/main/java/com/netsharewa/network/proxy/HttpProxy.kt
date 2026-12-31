@@ -1,5 +1,6 @@
 package com.netsharewa.network.proxy
 
+import com.netsharewa.core.ConnectionLog
 import java.io.*
 import java.net.Socket
 
@@ -16,13 +17,17 @@ class HttpProxy(private val server: ProxyServer) {
             // Tunel TLS puro: *.whatsapp.net, *.fbcdn.net, media.*.fna.whatsapp.net
             val (host, port) = parseHostPort(target, 443)
             val remote = try { server.connectUpstream(host, port) }
-                         catch (e: IOException) { return reply(client, 502, "Bad Gateway") }
+                         catch (e: IOException) {
+                             ConnectionLog.add("HTTP CONNECT", "$host:$port", "erro: ${e.message}", ok = false)
+                             return reply(client, 502, "Bad Gateway")
+                         }
             client.getOutputStream().apply {
                 write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                 flush()
             }
-            server.relay(client, input, remote)
+            val (up, down) = server.relay(client, input, remote)
             remote.closeQuietly()
+            ConnectionLog.add("HTTP CONNECT", "$host:$port", "ok - subiu ${up}B, desceu ${down}B")
             return
         }
 
@@ -46,8 +51,9 @@ class HttpProxy(private val server: ProxyServer) {
         remote.getOutputStream().apply {
             write(rewritten.toByteArray(Charsets.ISO_8859_1)); flush()
         }
-        server.relay(client, input, remote)
+        val (up, down) = server.relay(client, input, remote)
         remote.closeQuietly()
+        ConnectionLog.add("HTTP", "$host:$port", "ok - subiu ${up}B, desceu ${down}B")
     }
 
     private fun readHeader(input: InputStream): ByteArray? {

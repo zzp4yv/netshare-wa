@@ -1,6 +1,7 @@
 package com.netsharewa.network.proxy
 
 import android.util.Log
+import com.netsharewa.core.ConnectionLog
 import com.netsharewa.network.UpstreamNetwork
 import kotlinx.coroutines.*
 import java.io.*
@@ -67,12 +68,20 @@ class ProxyServer(
         val first = input.read()
         if (first == -1) return
         input.reset()
-        if (first == 0x05) Socks5Proxy(this).handle(client, input)
-        else HttpProxy(this).handle(client, input)
+        when {
+            first == 0x05 -> Socks5Proxy(this).handle(client, input)
+            first == 0x16 -> ConnectionLog.add(
+                "TLS direto", client.remoteSocketAddress.toString(),
+                "cliente falou TLS na porta do proxy generico - para WhatsApp use host com chat 443/5222 e midia 587",
+                ok = false)
+            else -> HttpProxy(this).handle(client, input)
+        }
     }
 
     fun connectUpstream(host: String, port: Int): Socket {
+        // IPv4 primeiro: redes de navio/hotel costumam quebrar IPv6 no meio.
         val addresses = InetAddress.getAllByName(host)
+            .sortedBy { if (it is Inet4Address) 0 else 1 }
         var lastError: IOException? = null
         for (addr in addresses) {
             val socket = Socket()
@@ -95,23 +104,27 @@ class ProxyServer(
 
     fun bindUpstream(socket: DatagramSocket) = upstream.bind(socket)
 
-    suspend fun relay(client: Socket, clientIn: InputStream, remote: Socket) {
+    /** Retorna (bytes enviados, bytes recebidos). */
+    suspend fun relay(client: Socket, clientIn: InputStream, remote: Socket): Pair<Long, Long> {
         client.soTimeout = 0
-        coroutineScope {
+        return coroutineScope {
             val up = async(Dispatchers.IO) {
-                copy(clientIn, remote.getOutputStream()) { stats.addUp(it) }
+                val n = copy(clientIn, remote.getOutputStream()) { stats.addUp(it) }
                 runCatching { remote.shutdownOutput() }
+                n
             }
             val down = async(Dispatchers.IO) {
-                copy(remote.getInputStream(), client.getOutputStream()) { stats.addDown(it) }
+                val n = copy(remote.getInputStream(), client.getOutputStream()) { stats.addDown(it) }
                 runCatching { client.shutdownOutput() }
+                n
             }
-            up.await(); down.await()
+            up.await() to down.await()
         }
     }
 
-    private fun copy(input: InputStream, output: OutputStream, onBytes: (Int) -> Unit) {
+    private fun copy(input: InputStream, output: OutputStream, onBytes: (Int) -> Unit): Long {
         val buf = ByteArray(BUFFER)
+        var total = 0L
         try {
             while (true) {
                 val n = input.read(buf)
@@ -119,8 +132,10 @@ class ProxyServer(
                 output.write(buf, 0, n)
                 output.flush()
                 onBytes(n)
+                total += n
             }
         } catch (_: IOException) { /* par fechou */ }
+        return total
     }
 
     companion object {

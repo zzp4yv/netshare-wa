@@ -35,20 +35,25 @@ class UpstreamNetwork(context: Context) {
     fun stop() { runCatching { cm.unregisterNetworkCallback(callback) } }
 
     private fun refresh() {
-        val candidates = cm.allNetworks.filter { net ->
-            val caps = cm.getNetworkCapabilities(net) ?: return@filter false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        // Pontua as redes candidatas: o que importa e ter internet de verdade
+        // (VALIDATED), nao o tipo. A bordo de navio, por exemplo, o upstream
+        // real e o Wi-Fi e os dados moveis podem estar sem sinal - preferir
+        // celular cegamente matava a saida (inclusive UDP/QUIC).
+        val scored = cm.allNetworks.mapNotNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
+            var score = 0
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 100
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) score += 10
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 5
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) score += 5
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 20
+            net to score
         }
-        // Prefere dados moveis: e o cenario classico do NetShare e evita
-        // disputar o radio Wi-Fi com o grupo P2P quando possivel.
-        current = candidates.firstOrNull {
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        } ?: candidates.firstOrNull {
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        } ?: candidates.firstOrNull()
+        current = scored.maxByOrNull { it.second }?.first
     }
 
-    fun bind(socket: Socket) { current?.bindSocket(socket) }
-    fun bind(socket: DatagramSocket) { current?.bindSocket(socket) }
+    fun bind(socket: Socket) { runCatching { current?.bindSocket(socket) } }
+    fun bind(socket: DatagramSocket) { runCatching { current?.bindSocket(socket) } }
 }

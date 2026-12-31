@@ -77,3 +77,20 @@ O workflow `.github/workflows/android.yml` compila o app a cada push na
 O APK gerado e o de debug (assinado com a chave de debug, instalavel em
 qualquer aparelho). Para distribuicao assinada de producao, configure uma
 keystore nos Secrets do repositorio e troque para `assembleRelease`.
+
+
+## Proxy do WhatsApp (importante)
+
+O proxy das configuracoes do WhatsApp NAO e SOCKS5 nem HTTP: e
+encaminhamento TCP puro, igual ao servidor oficial WhatsApp/proxy.
+O NetShareWA expoe os listeners compativeis:
+
+- Chat: porta 443 (TLS terminado no aparelho, cert autoassinado) ou
+  5222/80 (puro) -> g.whatsapp.net:5222/80 com cabecalho PROXY protocol
+- Midia: porta 587 (ou 7777) -> whatsapp.net:443, TLS ponta a ponta
+
+No WhatsApp do cliente (Configuracoes > Armazenamento e dados > Proxy):
+endereco = IP do host (ex.: 192.168.49.1), porta do chat = 443 (ou 5222),
+porta de midia = 587. A porta 8282 e so do proxy generico HTTP/SOCKS5
+para o restante da internet. Chamadas de voz/video nao passam por proxy
+(limitacao do WhatsApp).

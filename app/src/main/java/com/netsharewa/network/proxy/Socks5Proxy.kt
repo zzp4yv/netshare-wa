@@ -1,5 +1,6 @@
 package com.netsharewa.network.proxy
 
+import com.netsharewa.core.ConnectionLog
 import kotlinx.coroutines.*
 import java.io.*
 import java.net.*
@@ -11,11 +12,25 @@ class Socks5Proxy(private val server: ProxyServer) {
         val ver = input.read(); val nMethods = input.read()
         if (ver != 0x05 || nMethods <= 0) return
         val methods = ByteArray(nMethods).also { readFully(input, it) }
+            .map { it.toInt() and 0xFF }
         val out = client.getOutputStream()
-        if (methods.none { (it.toInt() and 0xFF) == 0x00 }) {
-            out.write(byteArrayOf(0x05, 0xFF.toByte())); out.flush(); return
+        when {
+            0x00 in methods -> { out.write(byteArrayOf(0x05, 0x00)); out.flush() }
+            0x02 in methods -> {
+                // RFC 1929 usuario/senha: aceita qualquer credencial (rede local
+                // do hotspot; nao registramos usuario nem senha no log).
+                out.write(byteArrayOf(0x05, 0x02)); out.flush()
+                val authVer = input.read()
+                val userLen = input.read()
+                if (authVer != 0x01 || userLen < 0) return
+                readFully(input, ByteArray(userLen))
+                val passLen = input.read()
+                if (passLen < 0) return
+                readFully(input, ByteArray(passLen))
+                out.write(byteArrayOf(0x01, 0x00)); out.flush()
+            }
+            else -> { out.write(byteArrayOf(0x05, 0xFF.toByte())); out.flush(); return }
         }
-        out.write(byteArrayOf(0x05, 0x00)); out.flush()
 
         val head = ByteArray(4).also { readFully(input, it) }
         if ((head[0].toInt() and 0xFF) != 0x05) return
@@ -26,12 +41,16 @@ class Socks5Proxy(private val server: ProxyServer) {
         when (cmd) {
             0x01 -> {
                 val remote = try { server.connectUpstream(host, port) }
-                             catch (e: IOException) { return fail(out, 0x05) }
+                             catch (e: IOException) {
+                                 ConnectionLog.add("SOCKS5", "$host:$port", "erro: ${e.message}", ok = false)
+                                 return fail(out, 0x05)
+                             }
                 reply(out, 0x00, remote.localAddress, remote.localPort)
-                server.relay(client, input, remote)
+                val (up, down) = server.relay(client, input, remote)
                 remote.closeQuietly()
+                ConnectionLog.add("SOCKS5", "$host:$port", "ok - subiu ${up}B, desceu ${down}B")
             }
-            0x03 -> udpAssociate(client, out)
+            0x03 -> { ConnectionLog.add("SOCKS5 UDP", "$host:$port", "UDP ASSOCIATE aberto"); udpAssociate(client, out) }
             else -> fail(out, 0x07)
         }
     }

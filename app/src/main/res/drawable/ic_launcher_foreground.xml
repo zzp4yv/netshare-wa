@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- balao de conversa -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,18 C34,18 20,32 20,49 C20,58 24,66 30,71 L27,88 L44,79 C47,80 50,80 54,80 C74,80 88,66 88,49 C88,32 74,18 54,18 Z" />
+    <!-- arcos Wi-Fi dentro do balao -->
+    <path
+        android:strokeColor="#009688"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M38,44 C46,36 62,36 70,44" />
+    <path
+        android:strokeColor="#009688"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M44,53 C49,48 59,48 64,53" />
+    <!-- ponto central -->
+    <path
+        android:fillColor="#00C853"
+        android:pathData="M54,60 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+</vector>

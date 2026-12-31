@@ -15,6 +15,7 @@ data class HotspotState(
     val bytesDown: Long = 0,
     val activeConnections: Int = 0,
     val status: String = "Parado",
+    val waStatus: String = "",
     val error: String? = null,
 )
 

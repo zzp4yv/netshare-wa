@@ -18,12 +18,14 @@ import com.netsharewa.core.Prefs
 import com.netsharewa.network.UpstreamNetwork
 import com.netsharewa.network.WifiDirectManager
 import com.netsharewa.network.proxy.ProxyServer
+import com.netsharewa.network.proxy.WhatsAppProxy
 import com.netsharewa.ui.MainActivity
 import kotlinx.coroutines.*
 
 class HotspotService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var proxy: ProxyServer? = null
+    private var whatsAppProxy: WhatsAppProxy? = null
     private var wifiDirect: WifiDirectManager? = null
     private var upstream: UpstreamNetwork? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -56,6 +58,18 @@ class HotspotService : Service() {
         val server = ProxyServer(port = prefs.proxyPort, upstream = up)
         proxy = server
         server.start()
+        val wa = WhatsAppProxy(server) { HotspotStateHolder.state.value.hostIp }
+        whatsAppProxy = wa
+        wa.start()
+        scope.launch {
+            // Da um instante para os listeners subirem e reflete na tela.
+            delay(1500)
+            val ports = wa.boundPorts
+            HotspotStateHolder.update {
+                it.copy(waStatus = if (ports.isEmpty()) "WhatsApp: nenhum listener subiu (veja logs)"
+                        else "WhatsApp: chat 443/5222 + midia 587 ativos (portas $ports)")
+            }
+        }
         scope.launch {
             server.stats.flow.collect { s ->
                 HotspotStateHolder.update {
@@ -87,11 +101,12 @@ class HotspotService : Service() {
 
     private fun stopAll() {
         wifiDirect?.stop(); wifiDirect = null
+        whatsAppProxy?.stop(); whatsAppProxy = null
         proxy?.stop(); proxy = null
         upstream?.stop(); upstream = null
         releaseLocks()
         scope.coroutineContext.cancelChildren()
-        HotspotStateHolder.update { it.copy(running = false, clients = emptyList(), status = "Parado") }
+        HotspotStateHolder.update { it.copy(running = false, clients = emptyList(), status = "Parado", waStatus = "") }
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
