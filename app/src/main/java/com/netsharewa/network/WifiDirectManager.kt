@@ -40,15 +40,19 @@ class WifiDirectManager(
             override fun onSuccess() { Log.i(TAG, "grupo criado"); refreshGroupInfo() }
             override fun onFailure(reason: Int) { onError("Falha ao criar grupo Wi-Fi Direct (codigo $reason). Verifique se o Wi-Fi esta ligado.") }
         }
+        val ch = channel ?: run {
+            onError("Canal Wi-Fi Direct nao inicializado.")
+            return
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             // O nome do grupo P2P precisa seguir o padrao DIRECT-xx-nome.
             val config = WifiP2pConfig.Builder()
                 .setNetworkName("DIRECT-NW-$ssidSuffix")
                 .setPassphrase(passphrase)
                 .build()
-            manager.createGroup(channel, config, listener)
+            manager.createGroup(ch, config, listener)
         } else {
-            manager.createGroup(channel, listener)
+            manager.createGroup(ch, listener)
         }
     }
 
